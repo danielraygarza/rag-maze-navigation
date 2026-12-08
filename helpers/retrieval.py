@@ -1,7 +1,10 @@
-"""Ordinary full-graph PageRank and event-local spatial context.
+"""Full-graph PageRank and event-local spatial context.
 
 This global graph-derived signal includes unexplored areas. Transition strength
-ignores movement costs. No goal information or reference solution is used.
+is proportional to 1/movement cost, so cheap passages attract the random walk.
+Ordinary PageRank uses no goal information or reference solution. Goal-biased
+PageRank teleports to the goal; on the full maze it is an oracle (upper bound),
+because it is computed from passages the agent has not seen.
 """
 
 from dataclasses import dataclass
@@ -14,6 +17,8 @@ from .maze import Cell, DIRECTIONS, Maze, Observation
 
 MODES = ("no_rag", "rag_outgoing_neighbors", "rag_visited_nodes",
          "rag_geometric_neighbors")
+PERSONALIZATIONS = ("uniform", "goal")
+FORK = "fork"  # schedule: at move 0 and wherever 2+ unvisited legal moves exist
 
 
 @dataclass(frozen=True)
@@ -85,37 +90,54 @@ class PageRankIndex:
         return tuple(RetrievalRecord(cell, self.scores[cell]) for cell in sorted(cells))
 
 
-def compute_pagerank(maze: Maze, config: PageRankConfig = PageRankConfig()) -> PageRankIndex:
+def compute_pagerank(maze: Maze, config: PageRankConfig = PageRankConfig(),
+                     personalization: str = "uniform") -> PageRankIndex:
     """Power iteration with uniform start, teleportation, and dangling mass.
 
-    Each outgoing edge has probability 1/outdegree, including zero-cost edges.
-    All size**2 cells are included, even isolated ones. Stop when the absolute
+    personalization="uniform" teleports (and redistributes dangling mass) to
+    all cells; "goal" sends both to the goal only (goal-biased PageRank).
+    Goal-biased scores fall roughly geometrically with distance from the goal,
+    so far cells are far below the absolute tolerance. For "goal" the
+    iteration starts at the goal and also requires every nonzero score to
+    change by at most ``tolerance`` relative to itself.
+
+    Each outgoing edge has probability proportional to 1/cost (unit costs give
+    1/outdegree). If a cell has zero-cost edges, they share its probability
+    equally (the limit of 1/cost as cost -> 0). All size**2 cells are included, even isolated ones. Stop when the absolute
     L1 iterate change is <= tolerance; raise on nonconvergence. Preparation
     timing includes adjacency extraction, iteration, and score construction.
     """
+    if personalization not in PERSONALIZATIONS:
+        raise ValueError(f"unknown personalization: {personalization}")
     started = perf_counter()
     cells = maze.cells()
     outgoing = {u: tuple(sorted(maze.neighbors(u))) for u in cells}
+    transition = {u: _inverse_cost_probabilities(maze.neighbors(u), outgoing[u])
+                  for u in cells}
     n = len(cells)
-    scores = dict.fromkeys(cells, 1.0 / n)
+    teleport = (dict.fromkeys(cells, 1.0 / n) if personalization == "uniform"
+                else {u: float(u == maze.goal) for u in cells})
+    scores = dict.fromkeys(cells, 1.0 / n) if personalization == "uniform" else dict(teleport)
     alpha = config.damping
     for iteration in range(1, config.max_iterations + 1):
         dangling_mass = sum(scores[u] for u in cells if not outgoing[u])
-        base = (1 - alpha + alpha * dangling_mass) / n
-        updated = dict.fromkeys(cells, base)
+        share = 1 - alpha + alpha * dangling_mass
+        updated = {u: share * teleport[u] for u in cells}
         for u in cells:
-            if outgoing[u]:
-                contribution = alpha * scores[u] / len(outgoing[u])
-                for v in outgoing[u]:
-                    updated[v] += contribution
+            for v, probability in transition[u]:
+                updated[v] += alpha * scores[u] * probability
         residual = sum(abs(updated[u] - scores[u]) for u in cells)
+        relative = (0.0 if personalization == "uniform" else
+                    max(abs(updated[u] - scores[u]) / updated[u] for u in cells if updated[u] > 0))
         scores = updated
-        if residual <= config.tolerance:
+        if residual <= config.tolerance and relative <= config.tolerance:
             metadata = PageRankMetadata(
                 config=config, graph_scope="full_directed_maze",
-                transition_weights="uniform_outgoing_edges_ignore_movement_costs",
-                personalization="uniform_non_personalized",
-                dangling_distribution="uniform_all_cells",
+                transition_weights="inverse_movement_cost_zero_cost_edges_shared",
+                personalization=("uniform_non_personalized" if personalization == "uniform"
+                                 else "goal_teleport_oracle"),
+                dangling_distribution=("uniform_all_cells" if personalization == "uniform"
+                                       else "goal_cell"),
                 node_count=n, edge_count=sum(map(len, outgoing.values())),
                 iterations=iteration, residual_l1=residual,
                 preparation_seconds=perf_counter() - started,
@@ -124,21 +146,34 @@ def compute_pagerank(maze: Maze, config: PageRankConfig = PageRankConfig()) -> P
     raise RuntimeError(f"PageRank did not converge in {config.max_iterations} iterations")
 
 
+def _inverse_cost_probabilities(costs, targets: tuple[Cell, ...]):
+    """(target, probability) pairs in target order; empty for a dangling cell."""
+    free = tuple(v for v in targets if costs[v] == 0)
+    if free:
+        return tuple((v, 1.0 / len(free)) for v in free)
+    weights = {v: 1.0 / costs[v] for v in targets}
+    total = sum(weights.values())
+    return tuple((v, weights[v] / total) for v in targets)
+
+
 class RetrievalSession:
     """Per-episode visited set and schedule; no retained retrieval records.
 
     Call retrieve after reset and after every step (valid or invalid), before
     the next action. Events occur at move counts 0, k, 2k, ... once per boundary,
-    including a terminal observation if it falls on a boundary. Call reset
+    including a terminal observation if it falls on a boundary. With k=FORK,
+    events occur at move 0 and after any move that reaches a cell with two or
+    more unvisited legal neighbors (a real choice), from the session's own
+    visited set and the observation's legal actions only. Call reset
     alongside Environment.reset. Missing intermediate moves are rejected to avoid silently
     losing visited cells or scheduled events.
     """
 
-    def __init__(self, index: PageRankIndex, mode: str, k: int = 1):
+    def __init__(self, index: PageRankIndex, mode: str, k: int | str = 1):
         if mode not in MODES:
             raise ValueError(f"unknown retrieval mode: {mode}")
-        if type(k) is not int or k < 1:
-            raise ValueError("k must be a positive integer")
+        if k != FORK and (type(k) is not int or k < 1):
+            raise ValueError("k must be a positive integer or FORK")
         self.index, self.mode, self.k = index, mode, k
         self.reset()
 
@@ -158,7 +193,17 @@ class RetrievalSession:
             raise ValueError("observation cell must belong to the indexed maze")
         self._visited.add(observation.position)
         self._last_moves = moves
-        if moves % self.k != 0 or moves == self._last_event:
+        if not self._due(observation) or moves == self._last_event:
             return ()
         self._last_event = moves
         return self.index.retrieve(self.mode, observation.position, self._visited)
+
+    def _due(self, observation: Observation) -> bool:
+        if self.k != FORK:
+            return observation.moves % self.k == 0
+        if observation.moves == 0:
+            return True
+        r, c = observation.position
+        unvisited = [(r + DIRECTIONS[a][0], c + DIRECTIONS[a][1])
+                     for a in observation.legal_actions]
+        return sum(cell not in self._visited for cell in unvisited) >= 2

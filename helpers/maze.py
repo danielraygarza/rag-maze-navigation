@@ -1,4 +1,4 @@
-"""Square directed grid graphs and a local-observation movement environment.
+"""Square two-way grid graphs and a local-observation movement environment.
 
 Coordinates are (row, column), with row zero at the top. Solvers receive a
 Maze; future agents should receive only Environment observations/actions.
@@ -19,7 +19,8 @@ DIRECTIONS = MappingProxyType({
 class Maze:
     """Validated graph, including isolated cells. Missing edges are walls.
 
-    Pass both (u, v, cost) and (v, u, cost) for a two-way passage.
+    Every passage is two-way with one movement cost: pass both (u, v, cost)
+    and (v, u, cost). One-way edges and unequal reverse costs are rejected.
     Duplicate directed edges are rejected rather than silently overwritten.
     """
 
@@ -42,6 +43,10 @@ class Maze:
             if target in adjacency[source]:
                 raise ValueError("duplicate directed edge")
             adjacency[source][target] = cost
+        for source, neighbors in adjacency.items():
+            for target, cost in neighbors.items():
+                if adjacency[target].get(source) != cost:
+                    raise ValueError("passages must be two-way with equal costs")
         self._adjacency = MappingProxyType({
             cell: MappingProxyType(neighbors) for cell, neighbors in adjacency.items()
         })

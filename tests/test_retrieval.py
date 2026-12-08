@@ -38,12 +38,12 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(coordinates(self.index.retrieve('rag_geometric_neighbors', (0, 0))),
                          ((0, 1), (1, 0)))
 
-    def test_pagerank_known_directed_solution_with_dangling_nodes(self):
-        maze = Maze(2, [((0, 0), (0, 1), 100)], (0, 0), (1, 1))
+    def test_pagerank_known_solution_with_dangling_nodes(self):
+        maze = Maze(2, [((0, 0), (0, 1), 100), ((0, 1), (0, 0), 100)], (0, 0), (1, 1))
         index = compute_pagerank(maze)
-        # Uniform dangling redistribution: b = (1 + alpha)*a, 3a+b=1.
+        # Isolated cells y = (1 - alpha + 2*alpha*y)/4; linked cells x = y/(1 - alpha).
         for cell, score in index.scores.items():
-            expected = 1.85 / 4.85 if cell == (0, 1) else 1 / 4.85
+            expected = 1 / 2.3 if cell[0] == 0 else .15 / 2.3
             self.assertAlmostEqual(score, expected, places=11)
         self.assertAlmostEqual(sum(index.scores.values()), 1, places=12)
         self.assertTrue(all(score > 0 for score in index.scores.values()))
@@ -65,16 +65,25 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertEqual(coordinates(a), tuple(sorted(set(visited))))
 
-    def test_costs_ignored_without_changing_navigation_or_references(self):
+    def test_inverse_cost_transitions_without_changing_navigation_or_references(self):
         unit, weighted = example_maze(), example_maze(weighted=True)
         before = weighted.edges()
         baseline = dijkstra(weighted)
         scores = compute_pagerank(weighted).scores
-        self.assertEqual(dict(scores), dict(compute_pagerank(unit).scores))
-        # Include zero-cost edges: they still carry equal transition strength.
-        changed = Maze(3, [(u, v, i % 3 * 20) for i, (u, v, _) in enumerate(before)],
-                       weighted.start, weighted.goal)
-        self.assertEqual(dict(scores), dict(compute_pagerank(changed).scores))
+        unit_scores = compute_pagerank(unit).scores
+        # (0, 0) sends 1/6 of its walk along the cost-5 top edge, not 1/2.
+        self.assertLess(scores[(0, 1)], unit_scores[(0, 1)])
+        self.assertGreater(scores[(1, 0)], unit_scores[(1, 0)])
+        self.assertAlmostEqual(sum(scores.values()), 1, places=12)
+        # Scaling every cost leaves 1/cost proportions unchanged.
+        scaled = Maze(3, [(u, v, 3 * cost) for u, v, cost in before],
+                      weighted.start, weighted.goal)
+        for cell, score in compute_pagerank(scaled).scores.items():
+            self.assertAlmostEqual(score, scores[cell], places=11)
+        # Zero-cost edges take all of their cell's transition probability.
+        free = Maze(3, [(u, v, 0 if {u, v} == {(0, 0), (1, 0)} else cost)
+                        for u, v, cost in before], weighted.start, weighted.goal)
+        self.assertGreater(compute_pagerank(free).scores[(1, 0)], scores[(1, 0)])
         self.assertEqual(weighted.edges(), before)
         self.assertEqual((dijkstra(weighted).path, dijkstra(weighted).cost),
                          (baseline.path, baseline.cost))
@@ -88,9 +97,9 @@ class RetrievalTests(unittest.TestCase):
         metadata = self.index.metadata
         self.assertEqual(metadata.graph_scope, 'full_directed_maze')
         self.assertEqual(metadata.node_count, 9)
-        self.assertEqual(metadata.edge_count, 7)
+        self.assertEqual(metadata.edge_count, 6)
         self.assertEqual(metadata.config, PageRankConfig())
-        self.assertIn('ignore_movement_costs', metadata.transition_weights)
+        self.assertIn('inverse_movement_cost', metadata.transition_weights)
         self.assertEqual(metadata.personalization, 'uniform_non_personalized')
         self.assertEqual(metadata.dangling_distribution, 'uniform_all_cells')
         self.assertGreater(metadata.iterations, 0)
@@ -135,7 +144,7 @@ class RetrievalTests(unittest.TestCase):
             self.assertEqual(self.maze.edges(), edges)
         self.assertIn((2, 1), coordinates(self.index.retrieve(
             'rag_geometric_neighbors', observation.position)))
-        for action in ['up', 'down']:  # incoming-only edge, then solid wall
+        for action in ['up', 'down']:  # walls on both sides
             result = env.step(action)
             self.assertFalse(result.valid)
             self.assertEqual(result.observation.position, (1, 1))

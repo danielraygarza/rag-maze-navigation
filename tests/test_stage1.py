@@ -32,19 +32,20 @@ class StageOneTests(unittest.TestCase):
         self.assertEqual((result.moves, result.cost), (6, 6))
         self.assertLess(result.cost, 10)  # short top route costs 5 + 5
         self.assert_route(maze, result)
-        with self.assertRaises(ValueError):
-            bfs(maze)
+        fewest = bfs(maze)  # fewest moves, but the expensive top route
+        self.assertEqual((fewest.moves, fewest.cost), (2, 10))
+        self.assert_route(maze, fewest)
 
-    def test_unit_cost_agreement_on_varied_directed_graphs(self):
+    def test_unit_cost_agreement_on_varied_graphs(self):
         for seed in range(30):
             rng = Random(seed)
             edges = []
             for r in range(4):
                 for c in range(4):
-                    for dr, dc in [(1, 0), (-1, 0), (0, 1), (0, -1)]:
+                    for dr, dc in [(1, 0), (0, 1)]:
                         v = (r + dr, c + dc)
                         if 0 <= v[0] < 4 and 0 <= v[1] < 4 and rng.random() < .55:
-                            edges.append(((r, c), v, 1))
+                            edges += [((r, c), v, 1), (v, (r, c), 1)]
             maze = Maze(4, edges, (0, 0), (3, 3))
             a, b = bfs(maze), dijkstra(maze)
             self.assertEqual((a.found, a.cost), (b.found, b.cost))
@@ -52,8 +53,8 @@ class StageOneTests(unittest.TestCase):
                 self.assert_route(maze, a)
                 self.assert_route(maze, b)
 
-    def test_walls_direction_invalid_moves_and_budget(self):
-        maze = Maze(2, [((0, 0), (0, 1), 2)], (0, 0), (1, 1))
+    def test_walls_invalid_moves_and_budget(self):
+        maze = Maze(2, [((0, 0), (0, 1), 2), ((0, 1), (0, 0), 2)], (0, 0), (1, 1))
         env = Environment(maze, max_steps=4)
         self.assertEqual(env.legal_actions(), ("right",))
         for action in ["down", "diagonal"]:
@@ -64,7 +65,7 @@ class StageOneTests(unittest.TestCase):
         result = env.step("right")
         self.assertTrue(result.valid)
         self.assertEqual(result.observation.total_cost, 2)
-        result = env.step("left")  # reverse edge absent
+        result = env.step("down")  # wall
         self.assertFalse(result.valid)
         self.assertEqual(result.observation.position, (0, 1))
         self.assertTrue(result.observation.truncated)
@@ -108,16 +109,22 @@ class StageOneTests(unittest.TestCase):
             env.step("up")
 
     def test_nonnegative_costs_and_zero_cost_cycle(self):
-        edges = [((0, 0), (0, 1), 0), ((0, 1), (0, 0), 0),
-                 ((0, 1), (1, 1), 1), ((0, 0), (1, 0), 5),
-                 ((1, 0), (1, 1), 1)]
+        passages = [((0, 0), (0, 1), 0), ((0, 1), (1, 1), 1),
+                    ((0, 0), (1, 0), 5), ((1, 0), (1, 1), 1)]
+        edges = [e for u, v, cost in passages for e in [(u, v, cost), (v, u, cost)]]
         maze = Maze(2, edges, (0, 0), (1, 1))
         result = dijkstra(maze)
         self.assertEqual(result.cost, 1)
         self.assert_route(maze, result)
         for cost in [-1, inf, float("nan")]:
             with self.assertRaises(ValueError):
-                Maze(2, [((0, 0), (0, 1), cost)], (0, 0), (1, 1))
+                Maze(2, [((0, 0), (0, 1), cost), ((0, 1), (0, 0), cost)], (0, 0), (1, 1))
+
+    def test_one_way_and_unequal_reverse_costs_rejected(self):
+        for edges in [[((0, 0), (0, 1), 1)],
+                      [((0, 0), (0, 1), 1), ((0, 1), (0, 0), 2)]]:
+            with self.assertRaises(ValueError):
+                Maze(2, edges, (0, 0), (1, 1))
 
     def test_bad_geometry_and_duplicates(self):
         for target in [(1, 1), (0, 2), (-1, 0), (0, 0)]:

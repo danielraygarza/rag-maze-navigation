@@ -23,8 +23,10 @@ def example_maze(weighted: bool = False) -> Maze:
 
 
 def retrieval_maze() -> Maze:
-    """At (1, 1), outgoing, visited, and geometric context sets differ."""
+    """At (1, 1), outgoing, visited, and geometric context sets differ.
+
+    (0, 1) and (2, 1) are across walls from (1, 1); all passages are two-way.
+    """
     passages = [((0, 0), (1, 0)), ((1, 0), (1, 1)), ((1, 1), (1, 2))]
     edges = [(u, v, 1) for a, b in passages for u, v in [(a, b), (b, a)]]
-    edges.append(((0, 1), (1, 1), 1))  # incoming only; (2, 1) is across a wall
     return Maze(3, edges, start=(0, 0), goal=(2, 2))
