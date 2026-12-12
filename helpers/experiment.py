@@ -52,9 +52,12 @@ def conditions(intervals=(1, 3)) -> list:
     rows.append(("Training-maze lookup (no leak)", "Raw similarity, at forks", "knn", False))
     rows.append(("Training-maze lookup (no leak)", "Learned embedding, at forks", "knn", True))
     group = "Map agent (remembers what it has seen)"
-    rows += [(group, "No RAG (trained)", "map", (False, 1)),
-             (group, "+ PageRank on own map, k=1", "map", (True, 1)),
-             (group, "+ PageRank on own map, at forks", "map", (True, FORK))]
+    rows += [(group, "No RAG (trained)", "map", (False, 1, "pagerank")),
+             (group, "+ PageRank on own map, k=1", "map", (True, 1, "pagerank")),
+             (group, "+ PageRank on own map, at forks", "map", (True, FORK, "pagerank")),
+             (group, "+ shortest-path estimate on own map, k=1", "map", (True, 1, "distance")),
+             (group, "+ shortest-path estimate on own map, at forks", "map",
+              (True, FORK, "distance"))]
     for mode, (number, name) in SET_NUMBER.items():
         for k in tuple(intervals) + (FORK,):
             rows.append(("Leaky goal PageRank (oracle, upper bound)",
@@ -78,9 +81,10 @@ def _run_condition(kind, settings, train_set, test_set, rng):
         index, w = build_knn(train_set, rng, learned=settings)
         results = [run_episode(item["maze"], w, "knn", 1, index, rng) for item in test_set]
     else:
-        use_pr, k = settings
-        w = train_map_agent(train_set, use_pr, k, rng)
-        results = [run_map_episode(item["maze"], w, use_pr, k, rng) for item in test_set]
+        use_pr, k, estimate = settings
+        w = train_map_agent(train_set, use_pr, k, rng, estimate=estimate)
+        results = [run_map_episode(item["maze"], w, use_pr, k, rng, estimate=estimate)
+                   for item in test_set]
     return w, results
 
 

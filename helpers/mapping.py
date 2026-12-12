@@ -14,6 +14,11 @@ linear scorer (trained like the depth-first agent) weighs:
 use_pr=False zeros the last two features: the fair no-retrieval comparison.
 PageRank is recomputed every k moves, or with k=FORK on arriving at a cell
 that does not have exactly one unvisited legal move (a fork or dead end).
+
+estimate="distance" replaces PageRank with a plain shortest-path estimate on
+the same optimistic map (minus the cheapest cost from the cell to the goal),
+with the same schedule and the same scorer: a control for whether PageRank
+adds anything beyond distance to the goal.
 """
 
 from heapq import heappop, heappush
@@ -21,12 +26,13 @@ from math import inf
 
 import numpy as np
 
-from .agents import EpisodeResult, Knowledge, _STEP_LIMIT_PER_CELL, step_toward, train_scorer
+from .agents import EpisodeResult, Knowledge, step_budget, step_toward, train_scorer
 from .generation import grid_distance
 from .maze import Cell, Environment, Maze
 from .retrieval import FORK
 
 FEATURES_MAP = ("travel", "toward_goal", "pr_signal", "pr_available")
+ESTIMATES = ("pagerank", "distance")
 
 
 class MapPageRank:
@@ -86,6 +92,37 @@ class MapPageRank:
         return np.log(np.maximum(x, 1e-300))
 
 
+class MapDistance(MapPageRank):
+    """Shortest-path estimate on the same optimistic map as MapPageRank.
+
+    compute() returns minus the cheapest cost from each cell to the goal
+    (higher = closer), so it plugs into the scorer exactly like log PageRank.
+    """
+
+    def __init__(self, size: int, goal: Cell):
+        super().__init__(size, goal)
+        self.goal_index = goal[0] * size + goal[1]
+
+    def compute(self) -> np.ndarray:
+        self.calls += 1
+        keep = ~self.known | self.open
+        outgoing = [[] for _ in range(self.size ** 2)]
+        for u, v, cost in zip(self.source[keep], self.target[keep], self.cost[keep]):
+            outgoing[v].append((u, cost))  # search from the goal: reverse each edge
+        distance = np.full(self.size ** 2, inf)
+        distance[self.goal_index] = 0.0
+        heap = [(0.0, self.goal_index)]
+        while heap:
+            d, v = heappop(heap)
+            if d > distance[v]:
+                continue
+            for u, cost in outgoing[v]:
+                if d + cost < distance[u]:
+                    distance[u] = d + cost
+                    heappush(heap, (d + cost, int(u)))
+        return -distance
+
+
 def _travel(knowledge: Knowledge, current: Cell):
     """Cheapest walking cost to every seen cell, moving only through visited
     cells (a frontier cell can be entered but not passed through)."""
@@ -123,15 +160,20 @@ def _route(knowledge: Knowledge, current: Cell, target: Cell) -> list:
 
 
 def run_map_episode(maze: Maze, weights=None, use_pr: bool = False, k=1, rng=None,
-                    eps: float = 0.0, record=None, dist=None) -> EpisodeResult:
+                    eps: float = 0.0, record=None, dist=None,
+                    estimate: str = "pagerank") -> EpisodeResult:
     """Map agent from start to goal. weights=None chooses frontier cells at
-    random. record/dist label training decisions (training mazes only)."""
-    env = Environment(maze, max_steps=_STEP_LIMIT_PER_CELL * maze.size ** 2)
+    random. record/dist label training decisions (training mazes only).
+    estimate picks the own-map signal used when use_pr is True."""
+    if estimate not in ESTIMATES:
+        raise ValueError(f"unknown estimate: {estimate}")
+    env = Environment(maze, max_steps=step_budget(maze))
     observation = env.reset()
     n = maze.size
     knowledge = Knowledge(n, observation.goal)
     knowledge.observe(observation)
-    pagerank = MapPageRank(n, observation.goal) if use_pr else None
+    pagerank = ((MapPageRank if estimate == "pagerank" else MapDistance)(n, observation.goal)
+                if use_pr else None)
     if use_pr:
         pagerank.see(observation.position, knowledge.passages[observation.position])
     log_pr = pagerank.compute() if use_pr else None
@@ -177,11 +219,11 @@ def _due(k, moves: int, knowledge: Knowledge, current: Cell) -> bool:
     return moves % k == 0
 
 
-def train_map_agent(train_set, use_pr: bool, k, rng, rounds=2, eps=0.3):
+def train_map_agent(train_set, use_pr: bool, k, rng, rounds=2, eps=0.3, estimate="pagerank"):
     data, w = [], None
     for _ in range(rounds):
         for item in train_set:
             run_map_episode(item["maze"], w, use_pr, k, rng, eps=eps if w is not None else 0.0,
-                            record=data, dist=item["dist"])
+                            record=data, dist=item["dist"], estimate=estimate)
         w = train_scorer(data)
     return w

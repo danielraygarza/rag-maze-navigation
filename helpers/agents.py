@@ -25,7 +25,12 @@ from .retrieval import MODES, RetrievalSession
 KNN = "knn"
 CONTEXTS = MODES + (KNN,)
 FEATURES = ("toward_goal", "passage_cost", "pr_signal", "pr_available")
-_STEP_LIMIT_PER_CELL = 50  # generous budget; reaching it is reported as an error
+
+
+def step_budget(maze: Maze) -> int:
+    """Attempt budget no agent can need: at most V decisions, each walking at
+    most V moves through known cells. Reaching it is reported as an error."""
+    return (maze.size ** 2) ** 2
 
 
 @dataclass
@@ -146,7 +151,7 @@ def run_episode(maze: Maze, weights=None, context: str = "no_rag", k=1, index=No
     """
     if context not in CONTEXTS:
         raise ValueError(f"unknown context: {context}")
-    env = Environment(maze, max_steps=_STEP_LIMIT_PER_CELL * maze.size ** 2)
+    env = Environment(maze, max_steps=step_budget(maze))
     observation = env.reset()
     knowledge = Knowledge(maze.size, observation.goal)
     knowledge.observe(observation)

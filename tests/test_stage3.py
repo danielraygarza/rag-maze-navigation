@@ -80,9 +80,10 @@ class AgentTests(unittest.TestCase):
                     self.assert_walk(item["maze"], run_episode(item["maze"], weights, context,
                                                                k, index, self.rng))
             self.assert_walk(item["maze"], run_episode(item["maze"], None, rng=self.rng))
-            for use_pr in [False, True]:
+            for use_pr, estimate in [(False, "pagerank"), (True, "pagerank"), (True, "distance")]:
                 self.assert_walk(item["maze"], run_map_episode(
-                    item["maze"], np.array([3.0, 1.0, 5.0, 0.0]), use_pr, FORK, self.rng))
+                    item["maze"], np.array([3.0, 1.0, 5.0, 0.0]), use_pr, FORK, self.rng,
+                    estimate=estimate))
 
     def test_unseen_passages_do_not_change_behavior(self):
         """No leak: opening a wall the agent never saw changes nothing."""
@@ -101,6 +102,26 @@ class AgentTests(unittest.TestCase):
                      and a not in seen and (a[0] + dr, a[1] + dc) not in seen]
             self.assertTrue(walls)
             self.assertEqual(run(open_wall(maze, *walls[0])).trail, before.trail)
+
+    def test_distance_estimate_on_own_map(self):
+        """Before anything is seen beyond the start, the optimistic map is an
+        open grid with floor costs: the estimate is minus the grid distance."""
+        from helpers.mapping import MapDistance
+        maze = self.items[0]["maze"]
+        estimate = MapDistance(maze.size, maze.goal)
+        values = estimate.compute()
+        for cell in maze.cells():
+            self.assertEqual(-values[cell[0] * maze.size + cell[1]],
+                             abs(cell[0] - maze.goal[0]) + abs(cell[1] - maze.goal[1]))
+        # Seeing every cell makes the estimate exact: the reference cost to the goal.
+        for cell in maze.cells():
+            estimate.see(cell, dict(maze.neighbors(cell)))
+        values = estimate.compute()
+        exact = cost_to_goal(maze)
+        for cell in maze.cells():
+            self.assertAlmostEqual(-values[cell[0] * maze.size + cell[1]], exact[cell])
+        with self.assertRaises(ValueError):
+            run_map_episode(maze, None, True, 1, self.rng, estimate="bfs")
 
     def test_agent_only_uses_environment_observations(self):
         maze = example_maze(weighted=True)
